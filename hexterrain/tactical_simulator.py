@@ -13,6 +13,7 @@ from enum import Enum
 import warnings
 
 import numpy as np
+import matplotlib
 import pandas as pd
 import geopandas as gpd
 from shapely.geometry import Point, LineString, Polygon
@@ -585,7 +586,7 @@ class SimulationView(QWidget):
         try:
             cmap = plt.get_cmap(cmap_name)
         except Exception:
-            cmap = cm.get_cmap('viridis')
+            cmap = matplotlib.colormaps['viridis']
         
         self.collection = PolyCollection(verts, cmap=cmap, alpha=0.85, edgecolors='#333333', linewidths=0.3)
         self.collection.set_array(vals)

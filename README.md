@@ -35,7 +35,8 @@ DEM (.tif) + vector layers ──► hexterrain.aggregator ──► grid.gpkg �
 
 ## Installation
 
-Python 3.9 or newer. Rasterio and GeoPandas install most easily from conda-forge
+Python 3.9 or newer. The grid builder interface uses Tkinter, which comes with Python on
+Windows and macOS (on Linux, install `python3-tk`). Rasterio and GeoPandas install most easily from conda-forge
 on Windows; pip works on Linux and macOS.
 
 ```bash

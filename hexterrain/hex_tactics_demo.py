@@ -6,6 +6,7 @@ from typing import List, Tuple, Dict, Optional, Set
 from dataclasses import dataclass, field
 
 import numpy as np
+import matplotlib
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                              QHBoxLayout, QPushButton, QLabel, QSlider, QSplitter, QFrame)
 from PyQt5.QtCore import Qt
@@ -318,7 +319,7 @@ class MainWindow(QMainWindow):
         colors = []
         
         # Colormap for terrain cost
-        cmap = cm.get_cmap('RdYlGn_r') # Green (low) to Red (high)
+        cmap = matplotlib.colormaps['RdYlGn_r'] # Green (low) to Red (high)
         norm = mcolors.Normalize(vmin=1, vmax=20)
 
         for h, weight in self.grid_model.hexes.items():
