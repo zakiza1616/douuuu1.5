@@ -16,8 +16,6 @@ dependencies = [
     "shapely>=2.0.0",
     "pyproj>=3.4.0",
     "networkx>=2.8.0",
-    "joblib>=1.2.0",
-    "tqdm>=4.64.0",
     "matplotlib>=3.6.0",
     "PyQt5>=5.15.0",
 ]
