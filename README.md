@@ -1,5 +1,7 @@
 # hexterrain
 
+[![tests](https://github.com/zakiza1616/douuuu1.5/actions/workflows/tests.yml/badge.svg)](https://github.com/zakiza1616/douuuu1.5/actions/workflows/tests.yml)
+
 Hexagonal terrain analysis and tactical pathfinding.
 
 `hexterrain` turns a digital elevation model (DEM) and optional vector layers
