@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hexterrain"
+dynamic = ["version"]
+description = "Hexagonal terrain analysis (DEM, slope, movement cost, line of sight) and tactical pathfinding simulator"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.21.0",
+    "pandas>=1.4.0",
+    "geopandas>=0.12.0",
+    "rasterio>=1.3.0",
+    "shapely>=2.0.0",
+    "pyproj>=3.4.0",
+    "networkx>=2.8.0",
+    "joblib>=1.2.0",
+    "tqdm>=4.64.0",
+    "matplotlib>=3.6.0",
+    "PyQt5>=5.15.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+hexterrain-build = "hexterrain.aggregator:main"
+
+[project.gui-scripts]
+hexterrain-gui = "hexterrain.gui:main"
+hexterrain-sim = "hexterrain.tactical_simulator:main"
+hexterrain-demo = "hexterrain.hex_tactics_demo:main"
+
+[tool.setuptools]
+packages = ["hexterrain"]
+
+[tool.setuptools.dynamic]
+version = { attr = "hexterrain.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
