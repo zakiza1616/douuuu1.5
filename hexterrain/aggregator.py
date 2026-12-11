@@ -1,5 +1,5 @@
 """
-hex_aggregator.py
+hexterrain.aggregator
 
 Génère une grille hexagonale sur l'emprise du DEM,
 agrège le DEM (z_mean, z_min, z_max, z_std),
@@ -16,15 +16,12 @@ import geopandas as gpd
 import rasterio
 from rasterio import mask
 from rasterio.features import rasterize
-from shapely.geometry import Point, Polygon, GeometryCollection
-from shapely.ops import transform, unary_union, nearest_points
+from shapely.geometry import Point, Polygon
 from shapely.strtree import STRtree
 import pyproj
 import networkx as nx
-from typing import Tuple, Optional, List, Callable
+from typing import Tuple, Optional, Callable
 import warnings
-import multiprocessing as mp
-from functools import partial
 from joblib import Parallel, delayed
 from joblib import parallel
 from tqdm import tqdm
@@ -1123,21 +1120,23 @@ def process_hex_grid(dem_path: str,
     return hex_gdf, movement_graph
 
 
-if __name__ == "__main__":
-    # Exemple d'utilisation
+def main(argv=None):
+    """Ligne de commande : hexterrain-build <dem_path> <hex_size> <output_path> [roads_path] [obstacles_path]"""
     import sys
+    if argv is None:
+        argv = sys.argv
     
-    if len(sys.argv) < 3:
-        print("Usage: python hex_aggregator.py <dem_path> <hex_size> <output_path> [roads_path] [obstacles_path]")
+    if len(argv) < 4:
+        print("Usage: hexterrain-build <dem_path> <hex_size> <output_path> [roads_path] [obstacles_path]")
         print("\nExemple:")
-        print("  python hex_aggregator.py dem.tif 100 output.gpkg roads.shp obstacles.shp")
+        print("  hexterrain-build dem.tif 100 output.gpkg roads.shp obstacles.shp")
         sys.exit(1)
     
-    dem_path = sys.argv[1]
-    hex_size = float(sys.argv[2])
-    output_path = sys.argv[3]
-    roads_path = sys.argv[4] if len(sys.argv) > 4 else None
-    obstacles_path = sys.argv[5] if len(sys.argv) > 5 else None
+    dem_path = argv[1]
+    hex_size = float(argv[2])
+    output_path = argv[3]
+    roads_path = argv[4] if len(argv) > 4 else None
+    obstacles_path = argv[5] if len(argv) > 5 else None
     
     hex_gdf, graph = process_hex_grid(
         dem_path=dem_path,
@@ -1154,3 +1153,6 @@ if __name__ == "__main__":
     else:
         print("  Graphe: Ignoré (non construit)")
 
+
+if __name__ == "__main__":
+    main()

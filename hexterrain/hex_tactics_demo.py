@@ -9,6 +9,7 @@ import numpy as np
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                              QHBoxLayout, QPushButton, QLabel, QSlider, QSplitter, QFrame)
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.patches import RegularPolygon
@@ -366,11 +367,9 @@ class MainWindow(QMainWindow):
         self.canvas.draw()
 
 
-from PyQt5.QtGui import QColor
-
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
-    
+
     # Dark theme for the app
     app.setStyle('Fusion')
     palette = app.palette()
@@ -381,3 +380,7 @@ if __name__ == "__main__":
     window = MainWindow()
     window.show()
     sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,5 @@
 """
-Interface graphique pour hex_aggregator.py
+Interface graphique pour hexterrain.aggregator
 Interface avec onglets : Input Data, Vector Data, Analysis
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 import numpy as np
 import rasterio
-from hex_aggregator import process_hex_grid
+from .aggregator import process_hex_grid
 
 
 class VectorLayer:
