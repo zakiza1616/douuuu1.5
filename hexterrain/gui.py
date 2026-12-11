@@ -6,14 +6,13 @@ Interface avec onglets : Input Data, Vector Data, Analysis
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 import threading
-import sys
 import queue
 import json
 from pathlib import Path
 import time
 import numpy as np
 import rasterio
-from .aggregator import process_hex_grid
+from .aggregator import ProcessingCancelled, process_hex_grid
 
 
 class VectorLayer:
@@ -43,7 +42,7 @@ class HexAggregatorGUI:
         self.obstacle_weight = tk.DoubleVar(value=5.0)
         self.water_weight = tk.DoubleVar(value=50.0)
         self.vegetation_weight = tk.DoubleVar(value=1.5)
-        self.forbidden_weight = tk.DoubleVar(value=9999.0)
+        self.forbidden_weight = tk.DoubleVar(value=20.0)
         # Mode d'analyse (complet / rapide)
         self.analysis_mode = tk.StringVar(value="full")  # "full" ou "fast"
         # Option pour construire le graphe ou non
@@ -767,7 +766,7 @@ class HexAggregatorGUI:
                 self.obstacle_weight.set(config.get("obstacle_weight", 5.0))
                 self.water_weight.set(config.get("water_weight", 50.0))
                 self.vegetation_weight.set(config.get("vegetation_weight", 1.5))
-                self.forbidden_weight.set(config.get("forbidden_weight", 9999.0))
+                self.forbidden_weight.set(config.get("forbidden_weight", 20.0))
                 self.analysis_mode.set(config.get("analysis_mode", "full"))
                 self.build_graph.set(config.get("build_graph", False))
                 self.output_format.set(config.get("output_format", "GeoPackage"))
@@ -789,258 +788,102 @@ class HexAggregatorGUI:
             except Exception as e:
                 messagebox.showerror("Error", f"Failed to load configuration:\n{e}")
     
-    def process_in_thread(self):
-        """Lance le traitement dans un thread séparé"""
+    def _collect_parameters(self):
+        """Read every Tk variable on the main thread before the worker starts."""
+        grouped = self.group_vector_layers()
+        fast = self.analysis_mode.get() == "fast"
+
+        def layers(kind):
+            return None if fast or not grouped[kind] else list(grouped[kind])
+
+        return {
+            "dem_path": self.dem_path.get(),
+            "hex_size": self.hex_size.get(),
+            "output_path": self.get_output_path(),
+            "roads_path": layers("road"),
+            "obstacles_path": layers("obstacle"),
+            "water_path": layers("water"),
+            "vegetation_path": layers("vegetation"),
+            "forbidden_path": layers("forbidden"),
+            "w_slope": self.slope_weight.get(),
+            "w_road": self.road_weight.get(),
+            "w_obstacle": self.obstacle_weight.get(),
+            "w_water": self.water_weight.get(),
+            "w_vegetation": self.vegetation_weight.get(),
+            "w_forbidden": self.forbidden_weight.get(),
+            "build_graph": self.build_graph.get(),
+        }, fast, len(grouped["other"])
+
+    def _worker(self, params, events, cancel_event):
+        """Run the pipeline in a background thread. Talks to the UI only through ``events``."""
         try:
-            self.is_processing = True
-            self.status_text.set("Processing...")
-            # Initialiser le chronomètre
-            self.processing_start_time = time.time()
-            self.update_elapsed_time()
-            self.progress_value.set(0)
-            self.progress_state_text.set("Initializing...")
-            
-            # Vider le journal de progression
-            self.progress_log.config(state=tk.NORMAL)
-            self.progress_log.delete(1.0, tk.END)
-            self.progress_log.insert(tk.END, "=== Analysis Started ===\n")
-            self.progress_log.config(state=tk.DISABLED)
-            
-            # Préparer les paramètres
-            dem_path = self.dem_path.get()
-            hex_size = self.hex_size.get()
-            output_path = self.get_output_path()
-            
-            # Grouper les couches vectorielles
-            grouped_layers = self.group_vector_layers()
+            hex_gdf, graph = process_hex_grid(
+                **params,
+                progress_callback=lambda stage, done, total: events.put(("stage", (stage, done, total))),
+                should_cancel=cancel_event.is_set,
+                log=lambda message: events.put(("log", message)),
+            )
+            summary = {
+                "hexagons": len(hex_gdf),
+                "passable": int(hex_gdf["passable"].sum()) if "passable" in hex_gdf.columns else len(hex_gdf),
+                "nodes": graph.number_of_nodes() if graph is not None else None,
+                "edges": graph.number_of_edges() if graph is not None else None,
+                "output": params["output_path"],
+            }
+            events.put(("done", summary))
+        except ProcessingCancelled:
+            events.put(("cancelled", None))
+        except Exception as exc:
+            import traceback
+            events.put(("error", (str(exc), traceback.format_exc())))
 
-            # Selon le mode d'analyse, utiliser ou ignorer les couches vectorielles lourdes
-            mode = self.analysis_mode.get()
-            if mode == "fast":
-                # Mode rapide: ignorer toutes les couches vectorielles (routes, obstacles, eau, végétation, interdites)
-                roads_path = None
-                obstacles_path = None
-                water_path = None
-                vegetation_path = None
-                forbidden_path = None
-                self.update_progress(
-                    None,
-                    "Fast mode: skipping vector-based fractions (roads/obstacles/water/vegetation/forbidden)",
-                    "Fast mode selected: only DEM aggregation and slope will be computed (no vector fractions).",
-                )
-            else:
-                # Mode complet: utiliser la première couche de chaque type (on pourrait combiner plusieurs couches du même type)
-                roads_path = grouped_layers["road"][0] if grouped_layers["road"] else None
-                obstacles_path = grouped_layers["obstacle"][0] if grouped_layers["obstacle"] else None
-                water_path = grouped_layers["water"][0] if grouped_layers["water"] else None
-                vegetation_path = grouped_layers["vegetation"][0] if grouped_layers["vegetation"] else None
-                forbidden_path = grouped_layers["forbidden"][0] if grouped_layers["forbidden"] else None
-            
-            # Préparer les étapes pour la progression détaillée
-            stages = ["DEM & slope"]
-            if roads_path:
-                stages.append("road_pct")
-            if obstacles_path:
-                stages.append("obstacle_pct")
-            if water_path:
-                stages.append("water_pct")
-            if vegetation_path:
-                stages.append("vegetation_pct")
-            if forbidden_path:
-                stages.append("forbidden_pct")
-            self.reset_stage_progress(stages)
-            
-            base_cost = 1.0
-            
-            # Rediriger stdout pour capturer les messages
-            progress_queue = queue.Queue()
-            
-            # Sauvegarder stdout original
-            original_stdout = sys.stdout
-            
-            # Classe pour capturer stdout et mettre à jour la progression
-            class ProgressWriter:
-                def __init__(self, queue_ref):
-                    self.queue = queue_ref
-                    self.buffer = ""
-                
-                def write(self, text):
-                    self.buffer += text
-                    if '\n' in self.buffer:
-                        lines = self.buffer.split('\n')
-                        for line in lines[:-1]:
-                            if line.strip():
-                                # Envoyer toutes les lignes au log
-                                self.queue.put(('log', line.strip()))
-                                
-                                # Extraire l'état de progression pour l'affichage court
-                                if 'Étape' in line:
-                                    # Extraire le texte de l'étape
-                                    step_text = line.strip()
-                                    self.queue.put(('step', step_text))
-                                elif '→' in line or 'hexagones' in line or 'nœuds' in line or 'nodes' in line:
-                                    # Message de progression important
-                                    progress_text = line.strip()
-                                    self.queue.put(('progress', progress_text))
-                        self.buffer = lines[-1]
-                
-                def flush(self):
-                    # Envoyer le buffer restant s'il y en a
-                    if self.buffer.strip():
-                        self.queue.put(('log', self.buffer.strip()))
-                        self.buffer = ""
-            
-            progress_writer = ProgressWriter(progress_queue)
-
-            def stage_progress_callback(stage, completed, total):
-                self.update_stage_progress(stage, completed, total)
-            
-            try:
-                # Lancer le traitement dans un thread avec capture de stdout
-                def run_processing():
-                    sys.stdout = progress_writer
-                    try:
-                        hex_gdf, graph = process_hex_grid(
-                            dem_path=dem_path,
-                            hex_size=hex_size,
-                            output_path=output_path,
-                            roads_path=roads_path,
-                            obstacles_path=obstacles_path,
-                            water_path=water_path,
-                            vegetation_path=vegetation_path,
-                            forbidden_path=forbidden_path,
-                            base_cost=base_cost,
-                            w_slope=self.slope_weight.get(),
-                            w_road=self.road_weight.get(),
-                            w_obstacle=self.obstacle_weight.get(),
-                            w_water=self.water_weight.get(),
-                            w_vegetation=self.vegetation_weight.get(),
-                            w_forbidden=self.forbidden_weight.get(),
-                            build_graph=self.build_graph.get(),
-                            progress_callback=stage_progress_callback,
-                        )
-                        progress_queue.put(('done', (hex_gdf, graph)))
-                    except Exception as e:
-                        progress_queue.put(('error', str(e)))
-                    finally:
-                        sys.stdout = original_stdout
-                
-                # Démarrer le traitement
-                processing_thread = threading.Thread(target=run_processing, daemon=True)
-                processing_thread.start()
-                
-                # Surveiller la queue de progression
-                hex_gdf = None
-                graph = None
-                steps_completed = 0
-                total_steps = 8  # Nombre approximatif d'étapes
-                last_progress_update = 0
-                
-                # Initialiser le log
-                self.update_progress(0, "Initializing...", "Starting analysis...")
-                
-                while True:
-                    try:
-                        # Vérifier la queue avec timeout
-                        item = progress_queue.get(timeout=0.1)
-                        msg_type, data = item
-                        
-                        if msg_type == 'log':
-                            # Ajouter toutes les lignes au journal détaillé
-                            self.update_progress(None, None, data)
-                        elif msg_type == 'step':
-                            steps_completed += 1
-                            progress = int(10 + (steps_completed / total_steps) * 80)
-                            # Mettre à jour l'état court et le log
-                            self.update_progress(progress, data, data)
-                            last_progress_update = progress
-                        elif msg_type == 'progress':
-                            # Mettre à jour le texte de progression court
-                            self.update_progress(None, data, data)
-                        elif msg_type == 'done':
-                            hex_gdf, graph = data
-                            self.update_progress(100, "Finalizing...", "Analysis completed successfully!")
-                            break
-                        elif msg_type == 'error':
-                            self.update_progress(None, "Error occurred", f"ERROR: {data}")
-                            raise Exception(data)
-                    except queue.Empty:
-                        # Vérifier si le thread est toujours actif
-                        if not processing_thread.is_alive():
-                            # Thread terminé mais pas de message 'done' - probablement une erreur
-                            if hex_gdf is None:
-                                self.update_progress(None, "Error", "Processing thread ended unexpectedly")
-                            break
-                        # Mettre à jour la progression même si pas de nouveau message (pour montrer que ça avance)
-                        continue
-                
-                if hex_gdf is not None:
-                    def show_success():
-                        self.progress_value.set(100)
-                        self.progress_label.config(text="100%")
-                        self.progress_state_text.set("Analysis completed successfully!")
-                        self.status_text.set("Ready")
-                        
-                        # Ajouter le résumé au log
-                        self.progress_log.config(state=tk.NORMAL)
-                        self.progress_log.insert(tk.END, "\n=== Analysis Completed ===\n")
-                        self.progress_log.insert(tk.END, f"Grid: {len(hex_gdf)} hexagons\n")
-                        if graph is not None:
-                            self.progress_log.insert(tk.END, f"Graph: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges\n")
-                        else:
-                            self.progress_log.insert(tk.END, "Graph: Skipped (not constructed)\n")
-                        self.progress_log.insert(tk.END, f"Output file: {output_path}\n")
-                        self.progress_log.see(tk.END)
-                        self.progress_log.config(state=tk.DISABLED)
-                        
-                        graph_info = ""
-                        if graph is not None:
-                            graph_info = f"Graph: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges\n\n"
-                        else:
-                            graph_info = "Graph: Skipped (not constructed)\n\n"
-                        
-                        messagebox.showinfo("Success", 
-                            f"Analysis completed successfully!\n\n"
-                            f"Grid: {len(hex_gdf)} hexagons\n"
-                            f"{graph_info}"
-                            f"Output file:\n{output_path}")
-                    self.root.after(0, show_success)
+    def _poll_events(self):
+        """Apply worker events to the widgets (main thread only)."""
+        finished = None
+        try:
+            while True:
+                kind, data = self._events.get_nowait()
+                if kind == "log":
+                    self.update_progress(None, data.strip(), data.strip())
+                elif kind == "stage":
+                    stage, done, total = data
+                    self.update_stage_progress(stage, done, total)
+                    if stage in self._stages and total:
+                        share = (self._stages.index(stage) + min(done / total, 1.0)) / len(self._stages)
+                        self.update_progress(int(5 + share * 90))
                 else:
-                    raise Exception("Processing completed but no results returned")
-            
-            except Exception as e:
-                error_text = str(e)
-                def show_error():
-                    self.status_text.set("Error")
-                    error_msg = f"Error during processing: {error_text}"
-                    
-                    # Ajouter l'erreur au log
-                    self.progress_log.config(state=tk.NORMAL)
-                    self.progress_log.insert(tk.END, f"\n=== ERROR ===\n{error_msg}\n")
-                    import traceback
-                    traceback_text = traceback.format_exc()
-                    self.progress_log.insert(tk.END, traceback_text)
-                    self.progress_log.see(tk.END)
-                    self.progress_log.config(state=tk.DISABLED)
-                    
-                    messagebox.showerror("Error", error_msg)
-                    print(traceback_text)
-                self.root.after(0, show_error)
-        
-        finally:
-            def reset_ui():
-                self.is_processing = False
-                self.processing_start_time = None
-                self.run_button.config(state=tk.NORMAL)
-                self.cancel_button.config(state=tk.DISABLED)
-                if self.status_text.get() in ["Processing...", "Error"]:
-                    self.progress_value.set(0)
-                    self.progress_label.config(text="0%")
-                    self.progress_state_text.set("")
-                    self.status_text.set("Ready")
-                    # Ne pas vider le log, le garder pour référence
-            self.root.after(0, reset_ui)
-    
+                    finished = (kind, data)
+                    break
+        except queue.Empty:
+            pass
+
+        if finished is None:
+            self.root.after(100, self._poll_events)
+            return
+
+        kind, data = finished
+        if kind == "done":
+            graph_line = (f"Graph: {data['nodes']} nodes, {data['edges']} edges"
+                          if data["nodes"] is not None else "Graph: skipped")
+            summary = (f"Grid: {data['hexagons']} hexagons ({data['passable']} passable)\n"
+                       f"{graph_line}\nOutput file: {data['output']}")
+            self.update_progress(100, "Analysis completed successfully!",
+                                 "=== Analysis completed ===\n" + summary)
+            self.status_text.set("Ready")
+            messagebox.showinfo("Success", "Analysis completed successfully!\n\n" + summary)
+        elif kind == "cancelled":
+            self.update_progress(0, "Cancelled", "=== Analysis cancelled ===")
+            self.status_text.set("Cancelled")
+        else:
+            message, trace = data
+            self.update_progress(None, "Error occurred", f"=== ERROR ===\n{message}\n{trace}")
+            self.status_text.set("Error")
+            messagebox.showerror("Error", f"Error during processing: {message}")
+        self.is_processing = False
+        self.processing_start_time = None
+        self.run_button.config(state=tk.NORMAL)
+        self.cancel_button.config(state=tk.DISABLED)
+
     def update_progress(self, value=None, state_text="", log_text=""):
         """Met à jour la barre de progression et l'état (thread-safe)"""
         def update():
@@ -1082,30 +925,49 @@ class HexAggregatorGUI:
             self.root.after(1000, self.update_elapsed_time)
     
     def start_processing(self):
-        """Démarre le traitement"""
-        if not self.validate_inputs():
+        """Start the analysis in a background thread."""
+        if self.is_processing or not self.validate_inputs():
             return
-        
-        # Désactiver le bouton Run et activer Cancel
+        params, fast, n_other = self._collect_parameters()
+
+        self.is_processing = True
         self.run_button.config(state=tk.DISABLED)
         self.cancel_button.config(state=tk.NORMAL)
-        
-        # Lancer dans un thread séparé
-        thread = threading.Thread(target=self.process_in_thread, daemon=True)
-        thread.start()
-    
-    def cancel_processing(self):
-        """Annule le traitement"""
-        # Pour l'instant, on ne peut pas vraiment annuler un thread Python
-        # On peut juste réinitialiser l'interface
-        self.is_processing = False
-        self.processing_start_time = None
-        self.status_text.set("Ready")
+        self.status_text.set("Processing...")
         self.progress_value.set(0)
         self.progress_label.config(text="0%")
-        self.run_button.config(state=tk.NORMAL)
-        self.cancel_button.config(state=tk.DISABLED)
-        messagebox.showinfo("Info", "Processing will complete current operation.")
+        self.progress_state_text.set("Initializing...")
+        self.progress_log.config(state=tk.NORMAL)
+        self.progress_log.delete(1.0, tk.END)
+        self.progress_log.insert(tk.END, "=== Analysis started ===\n")
+        self.progress_log.config(state=tk.DISABLED)
+        if fast:
+            self.update_progress(None, None, "Fast mode: vector layers are skipped; only elevation and slope.")
+        if n_other:
+            self.update_progress(None, None, f"{n_other} layer(s) of type 'other' are not used; "
+                                             "set a type (road, obstacle, water, vegetation, forbidden).")
+
+        stage_keys = [("roads_path", "road_pct"), ("obstacles_path", "obstacle_pct"),
+                      ("water_path", "water_pct"), ("vegetation_path", "vegetation_pct"),
+                      ("forbidden_path", "forbidden_pct")]
+        self._stages = ["DEM & slope"] + [stage for key, stage in stage_keys if params[key]]
+        self.reset_stage_progress(self._stages)
+
+        self.processing_start_time = time.time()
+        self.update_elapsed_time()
+        self._events = queue.Queue()
+        self._cancel_event = threading.Event()
+        threading.Thread(target=self._worker, args=(params, self._events, self._cancel_event),
+                         daemon=True).start()
+        self.root.after(100, self._poll_events)
+
+    def cancel_processing(self):
+        """Ask the running analysis to stop at the next check (within a block of work)."""
+        if self.is_processing and getattr(self, "_cancel_event", None) is not None:
+            self._cancel_event.set()
+            self.cancel_button.config(state=tk.DISABLED)
+            self.status_text.set("Cancelling...")
+            self.update_progress(None, "Cancelling...", "Cancel requested; stopping...")
 
 
 def main():
