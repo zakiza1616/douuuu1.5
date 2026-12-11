@@ -28,5 +28,5 @@ def test_pipeline_writes_geopackage(tmp_path):
     assert hex_gdf["z_mean"].dropna().between(250.0, 450.0).all()
     assert graph is not None and graph.number_of_nodes() > 0
 
-    reread = gpd.read_file(out)
+    reread = gpd.read_file(out, layer="hex_grid")
     assert len(reread) == len(hex_gdf)
